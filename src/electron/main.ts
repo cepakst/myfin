@@ -47,15 +47,21 @@ async function createWindow(url: string) {
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  const external = (target: string) => !target.startsWith(url);
+  // compare origins: a prefix test would accept http://127.0.0.1:5174@evil.example
+  const appOrigin = new URL(url).origin;
+  const external = (target: string) => !URL.canParse(target) || new URL(target).origin !== appOrigin;
+  // only web links may leave the app (never file:, smb: or custom protocol handlers)
+  const openExternal = (target: string) => {
+    if (URL.canParse(target) && ['https:', 'http:'].includes(new URL(target).protocol)) void shell.openExternal(target);
+  };
   win.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (external(target)) void shell.openExternal(target);
+    if (external(target)) openExternal(target);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (ev, target) => {
     if (external(target)) {
       ev.preventDefault();
-      void shell.openExternal(target);
+      openExternal(target);
     }
   });
   win.on('closed', () => (win = null));

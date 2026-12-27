@@ -43,7 +43,7 @@ Soubor obsahuje vaše finanční údaje – sdílejte ho jen s tím, komu ho chc
 
 ## Spuštění
 
-Potřebujete [Node.js](https://nodejs.org) 22 nebo novější (na macOS např. `brew install node`).
+Potřebujete [Node.js](https://nodejs.org) 22.13 nebo novější (na macOS např. `brew install node`).
 
 1. Spusťte aplikaci:
    - **Windows:** `start.bat`
