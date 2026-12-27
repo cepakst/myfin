@@ -24,7 +24,8 @@ export interface SymbolInfo {
   note?: string;
 }
 
-const yf = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
+// versionCheck would query registry.npmjs.org, which is not allowed network traffic (AGENTS.md rule 3)
+const yf = new YahooFinance({ suppressNotices: ['yahooSurvey'], versionCheck: false });
 
 const PRICE_TTL_MS = 12 * 3600 * 1000;
 const SYMBOL_RETRY_MS = 7 * 24 * 3600 * 1000;

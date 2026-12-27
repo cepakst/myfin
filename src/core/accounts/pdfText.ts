@@ -1,7 +1,7 @@
 /**
  * Positioned text of a PDF (bytes in, text items out) via Mozilla pdf.js. No file system or network
- * access: the document is given as bytes, fonts are not loaded (only the text is needed) and
- * scripting/eval is disabled.
+ * access: the document is given as bytes, fonts are not loaded (only the text is needed)
+ * and pdf.js itself contains no eval.
  */
 import type { PdfPage } from './rbPdf.js';
 
@@ -35,7 +35,6 @@ export async function pdfPages(data: Uint8Array): Promise<PdfPage[]> {
   const pdfjs = await loadPdfjs();
   const task = pdfjs.getDocument({
     data: new Uint8Array(data), // pdf.js takes ownership of the buffer
-    isEvalSupported: false,
     disableFontFace: true,
     useSystemFonts: false,
     disableAutoFetch: true,

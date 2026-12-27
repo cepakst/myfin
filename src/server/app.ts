@@ -25,8 +25,9 @@ export async function createServer() {
   // (a web page in the user's browser could otherwise post forged exports to 127.0.0.1).
   const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
   const hostnameOf = (h: string | undefined) => (h ?? '').replace(/:\d+$/, '').toLowerCase();
+  // Checked for every request: req.url is not decoded, so a test for '/api/' would miss '/%61pi/...',
+  // which the router still matches.
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/')) return;
     if (!LOCAL_HOSTS.has(hostnameOf(req.headers.host))) return reply.code(403).send({ error: 'Forbidden host' });
     if (req.method === 'GET' || req.method === 'HEAD') return;
     const site = req.headers['sec-fetch-site'];
