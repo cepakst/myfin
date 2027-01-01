@@ -133,6 +133,34 @@ test.describe('tables, default years and insights', () => {
     await expect(page.getByText('Výpočet selhal')).toHaveCount(0);
   });
 
+  test('cash take-over: a profit on Insights and Trades, not a -100 % loss', async ({ page }) => {
+    // DELTA CORP: 15 shares bought for 700 USD, removed at price 0, 1500 USD cash booked 5 days later
+    await page.goto('/#/zajimavosti');
+    const best = page.getByRole('table', { name: 'Nejlepší obchody' });
+    const worst = page.getByRole('table', { name: 'Nejhorší obchody' });
+    const row = best.locator('tbody tr', { hasText: 'DELTA CORP' });
+    await expect(row).toHaveCount(1);
+    await expect(row).not.toContainText(/[-−]\d/);
+    await expect(worst.locator('tbody tr').first()).toBeVisible();
+    await expect(worst).not.toContainText('DELTA CORP');
+
+    await page.goto('/#/obchody');
+    await selectYear(page, 2021);
+    await expect(rowsOf(page)).toHaveCount(2); // two FIFO lots
+    const snap = await (await page.request.get('/api/snapshot')).json();
+    const lots = snap.realizations.filter((r: { instrumentId: string }) => r.instrumentId === 'US0000000010');
+    expect(lots).toHaveLength(2);
+    for (const r of lots) {
+      expect(r.sellPrice).toBe(100);
+      expect(r.gainCzk).toBeGreaterThan(0);
+    }
+    for (const tr of await rowsOf(page).all()) {
+      await expect(tr).toContainText('DELTA CORP');
+      await expect(tr).toContainText(/100,00\s(US\$|USD|\$)/);
+    }
+    await expect(page.getByText('korp. akce')).toHaveCount(0);
+  });
+
   test('insights: missed-potential table has the reinvestment column', async ({ page }) => {
     await page.goto('/#/zajimavosti');
     await expect(page.getByText(/Ušlý potenciál – prodané pozice/)).toBeVisible();
