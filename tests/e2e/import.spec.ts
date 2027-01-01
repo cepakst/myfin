@@ -73,7 +73,7 @@ test.describe('import of exports', () => {
   test('storage shows the imported units and the fixture files in the exports folder are listed as imported', async ({ page }) => {
     const s = await snapshot(page);
     expect(txUnit(s).coverage).toEqual([{ from: '2020-01-05', to: '2024-09-20' }]);
-    expect(txUnit(s).years.map((y: any) => y.year)).toEqual([2020, 2022, 2023, 2024]);
+    expect(txUnit(s).years.map((y: any) => y.year)).toEqual([2020, 2021, 2022, 2023, 2024]);
     expect(s.storage.loose).toBeUndefined();
     expect(s.storage.inbox.map((f: any) => `${f.path}:${f.status}`).sort()).toEqual([
       'degiro/Account.csv:imported',

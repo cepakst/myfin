@@ -1,6 +1,6 @@
 import { parse } from 'csv-parse/sync';
 import type { CashEvent, CashKind, FeeCategory, Instrument, Ledger, Money, Trade } from '../types.js';
-import { dmyToIso, groupBy, normaliseCurrency, parseNum } from '../util.js';
+import { daysBetween, dmyToIso, groupBy, normaliseCurrency, parseNum } from '../util.js';
 
 const BROKER = 'DEGIRO' as const;
 
@@ -235,7 +235,7 @@ function toTrade(t: TxRow): Trade {
 
 interface Rule {
   re: RegExp;
-  kind: CashKind | 'IGNORE' | 'TRANSACTION_TAX';
+  kind: CashKind | 'IGNORE' | 'TRANSACTION_TAX' | 'SHARE_SETTLEMENT';
   fee?: FeeCategory;
 }
 
@@ -251,13 +251,87 @@ const ACCOUNT_RULES: Rule[] = [
   { re: /^(Vklad|flatex Deposit|Deposit|iDEAL Deposit|SOFORT Deposit|Storting|Reservation iDEAL)/i, kind: 'DEPOSIT' },
   { re: /^(Výběr|Withdrawal|flatex Withdrawal|Terugstorting|Processed Flatex Withdrawal)/i, kind: 'WITHDRAWAL' },
   { re: /^(Náklady akcie|Cash in lieu|Fractional share|Fractie)/i, kind: 'CORPORATE_CASH' },
+  // cash paid for shares removed in a take-over; the removal itself is a sale at price 0 in Transactions
+  { re: /^(Korporátní akce hotovostní vypořádání akci|Corporate Action Cash Settlement Stock)/i, kind: 'SHARE_SETTLEMENT' },
   { re: /Změna ceny Peněžního Fondu|Money Market fund price change|Geldmarktfonds Preisänderung/i, kind: 'CASH_FUND' },
   {
-    re: /^(FX vyučtování|FX Credit|FX Debit|Valuta|Degiro Cash Sweep|Transfer (to|from) your Cash Account|Konverze Peněžního Fondu|Money Market fund conversion|Nákup |Prodej |Buy |Sell |Take over|Merger|Spin off|Změna produktu|Product change|ÚPRAVA SPLITU|Stock split|Split|Změna ISIN|ISIN change|Rights issue|Převod)/i,
+    re: /^(FX vyučtování|FX Credit|FX Debit|Valuta|Degiro Cash Sweep|Transfer (to|from) your Cash Account|Konverze Peněžního Fondu|Money Market fund conversion|Nákup |Prodej |Buy |Sell |Delisting: |Take over|Merger|Spin off|Změna produktu|Product change|ÚPRAVA SPLITU|Stock split|Split|Změna ISIN|ISIN change|Rights issue|Převod)/i,
     kind: 'IGNORE',
   },
   { re: /^[\d\s\u00a0.,]+(EUR|CZK|USD)$/i, kind: 'IGNORE' },
 ];
+
+/** The cash for a take-over may be booked some days after the shares are removed */
+const SETTLEMENT_MAX_DAYS = 30;
+
+interface ShareSettlement {
+  isin: string;
+  /** Booking date */
+  date: string;
+  /** Date of the corporate action; equals the trade date of the share removal */
+  valueDate: string;
+  money: Money;
+  event: CashEvent;
+}
+
+/**
+ * Cash take-over: Degiro removes the shares as a sale at price 0 and pays the cash in a separate account row.
+ * The cash is the sale price of those shares, so it becomes the proceeds of the zero-price sale (several
+ * sale rows of one day share it by quantity). Like any other sale it is taxed (§10) in the year of the trade
+ * date; a payment booked in another year is reported. Returns the net settlements without a matching sale.
+ */
+function applyShareSettlements(ledger: Ledger, settlements: ShareSettlement[], file: string): ShareSettlement[] {
+  const removals = ledger.trades.filter((t) => t.broker === BROKER && !t.orderId && t.quantity < 0 && t.amount === 0);
+  const unmatched: ShareSettlement[] = [];
+  const matched = new Map<string, { sales: Trade[]; items: ShareSettlement[] }>();
+  for (const s of settlements) {
+    const distance = (t: Trade) => Math.abs(daysBetween(t.date, s.valueDate));
+    const nearest = removals
+      .filter((t) => t.instrumentId === s.isin && distance(t) <= SETTLEMENT_MAX_DAYS)
+      .sort((a, b) => distance(a) - distance(b))[0];
+    if (!nearest) {
+      unmatched.push(s);
+      continue;
+    }
+    const key = `${s.isin}|${nearest.date}`;
+    const m = matched.get(key) ?? { sales: removals.filter((t) => t.instrumentId === s.isin && t.date === nearest.date), items: [] };
+    m.items.push(s);
+    matched.set(key, m);
+  }
+  for (const { sales, items } of matched.values()) {
+    // a trade has a single currency (its own if the cash came in it); corrections and instalments in it are netted
+    const currency = (items.find((s) => s.money.currency === sales[0].currency) ?? items[0]).money.currency;
+    const same = items.filter((s) => s.money.currency === currency);
+    const total = same.reduce((sum, s) => sum + s.money.amount, 0);
+    unmatched.push(...items.filter((s) => s.money.currency !== currency));
+    if (Math.abs(total) < 0.005) continue; // fully reversed
+    if (total < 0) {
+      unmatched.push(...same);
+      continue;
+    }
+    const price = total / -sales.reduce((sum, t) => sum + t.quantity, 0);
+    for (const t of sales) {
+      t.price = price;
+      t.amount = price * -t.quantity;
+      t.currency = currency;
+    }
+    const otherYear = same.find((s) => s.date.slice(0, 4) !== sales[0].date.slice(0, 4));
+    if (otherYear) {
+      ledger.warnings.push({
+        source: file,
+        message: `Hotovostní vypořádání akcií ${ledger.instruments.get(otherYear.isin)?.name ?? otherYear.isin}: odpis akcií ${sales[0].date}, výplata ${otherYear.date} – příjem je zařazen do roku odpisu, ověřte zdaňovací období.`,
+      });
+    }
+  }
+  // net reversals: only positive corporate cash is taxed, so a reversed payment must not stay as income
+  const net = new Map<string, ShareSettlement>();
+  for (const s of unmatched) {
+    const key = `${s.isin}|${s.valueDate}|${s.money.currency}`;
+    const amount = (net.get(key)?.event.amount ?? 0) + s.event.amount;
+    net.set(key, { ...s, event: { ...s.event, amount } });
+  }
+  return [...net.values()].filter((s) => Math.abs(s.event.amount) >= 0.005);
+}
 
 export function parseDegiroAccount(text: string, ledger: Ledger, file = 'Account.csv'): void {
   const rows = readCsv(text);
@@ -278,6 +352,7 @@ export function parseDegiroAccount(text: string, ledger: Ledger, file = 'Account
   type Raw = CashEvent & { orderId?: string };
   const raw: Raw[] = [];
   const txTaxes: { isin: string; date: string; orderId?: string; fee: Money; desc: string }[] = [];
+  const settlements: ShareSettlement[] = [];
   let count = 0;
   const seen = new Map<string, number>();
   for (let li = 1; li < rows.length; li++) {
@@ -307,10 +382,10 @@ export function parseDegiroAccount(text: string, ledger: Ledger, file = 'Account
     const base = `DEGIRO:A:${dateTime}:${isin ?? ''}:${rule.kind}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    raw.push({
+    const event: Raw = {
       id: n === 1 ? base : `${base}#${n}`,
       broker: BROKER,
-      kind: rule.kind,
+      kind: rule.kind === 'SHARE_SETTLEMENT' ? 'CORPORATE_CASH' : rule.kind,
       dateTime,
       date: rule.kind === 'DIVIDEND' || rule.kind === 'DIVIDEND_TAX' || rule.kind === 'CAPITAL_RETURN' ? valueDate : date,
       amount: money.amount,
@@ -318,9 +393,23 @@ export function parseDegiroAccount(text: string, ledger: Ledger, file = 'Account
       instrumentId: isin,
       description: desc,
       feeCategory: rule.fee,
-    });
+    };
+    if (rule.kind === 'SHARE_SETTLEMENT' && isin) settlements.push({ isin, date, valueDate, money, event });
+    else {
+      raw.push(event);
+      if (rule.kind === 'SHARE_SETTLEMENT')
+        ledger.warnings.push({ source: file, message: `Hotovostní vypořádání akcií ${date} bez ISIN: nelze přiřadit k odpisu akcií a není v daňovém výpočtu.` });
+    }
   }
   ledger.sources.push({ broker: BROKER, file, rows: count });
+
+  for (const s of applyShareSettlements(ledger, settlements, file)) {
+    raw.push(s.event);
+    ledger.warnings.push({
+      source: file,
+      message: `Hotovostní vypořádání akcií ${s.date} (${ledger.instruments.get(s.isin)?.name ?? s.isin}): nelze přiřadit k odpisu akcií – započteno jako samostatný peněžní pohyb bez nabývací ceny.`,
+    });
+  }
 
   // Attach transaction taxes / stamp duties to the matching trade (as acquisition / disposal cost)
   const byOrder = new Map<string, Trade>();
