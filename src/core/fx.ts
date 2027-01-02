@@ -1,4 +1,4 @@
-import { pad2, todayIso, yearOf } from './util.js';
+import { isoDateUtc, pad2, todayIso, yearOf } from './util.js';
 
 /** One CNB daily fixing: CZK per 1 unit of currency */
 export interface CnbFixing {
@@ -37,6 +37,13 @@ export function parseCnbYear(text: string): CnbFixing[] {
     out.push({ date: `${m[3]}-${m[2]}-${m[1]}`, rates });
   }
   return out;
+}
+
+/** Last working day of the year, i.e. the day of the last CNB fixing (31 December is not a public holiday) */
+export function lastFixingDate(year: number): string {
+  const d = new Date(Date.UTC(year, 11, 31));
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  return isoDateUtc(d);
 }
 
 export type FxMethod = 'UNIFIED' | 'DAILY';
@@ -144,7 +151,8 @@ export class FxRates {
         res = { rate: this.daily(cur, `${year}-12-31`), provisional: true, source: 'computed' };
       } else {
         const avg = monthEnds.reduce((a, b) => a + b, 0) / monthEnds.length;
-        const yearFinished = todayIso() > `${year}-12-31`;
+        // without the last fixing of the year the December value is not final
+        const yearFinished = todayIso() > `${year}-12-31` && s.dates.includes(lastFixingDate(year));
         res = { rate: Math.round(avg * 100) / 100, provisional: !(monthEnds.length === 12 && yearFinished), source: 'computed' };
       }
     }

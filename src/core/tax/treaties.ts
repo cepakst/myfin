@@ -26,7 +26,7 @@ export const TREATY_DIVIDEND_RATES: Record<string, number | null> = {
   SK: 0.15,
   HU: 0.15,
   JP: 0.15,
-  KR: 0.10,
+  KR: 0.05,
   TW: 0.10,
   CN: 0.10,
   HK: 0.05,
@@ -42,6 +42,15 @@ export const TREATY_DIVIDEND_RATES: Record<string, number | null> = {
   KY: null,
   JE: null,
   GG: null,
+};
+
+/**
+ * Rates of replaced treaties: `rate` applied to income paid before the tax year `before`.
+ * KR: the treaty no. 1/2020 Sb. m. s. (5 %) applies from 1 January 2020; the previous one
+ * (no. 124/1995 Sb.) allowed 10 % on portfolio dividends.
+ */
+export const FORMER_TREATY_DIVIDEND_RATES: Record<string, { before: number; rate: number }> = {
+  KR: { before: 2020, rate: 0.1 },
 };
 
 /** Known depositary receipts – dividend source country differs from the ISIN prefix */
@@ -75,8 +84,11 @@ export const RECLAIM_INFO: Record<string, string> = {
   FI: 'Formulář VK1 (žádost o vrácení srážkové daně).',
 };
 
-export function treatyRate(country: string, overrides: Record<string, number> = {}): number | null {
+/** Treaty rate for a dividend paid in the tax year `year` (a user override applies to all years) */
+export function treatyRate(country: string, year: number, overrides: Record<string, number> = {}): number | null {
   if (country in overrides) return overrides[country];
+  const former = FORMER_TREATY_DIVIDEND_RATES[country];
+  if (former && year < former.before) return former.rate;
   return country in TREATY_DIVIDEND_RATES ? TREATY_DIVIDEND_RATES[country] : 0.15;
 }
 

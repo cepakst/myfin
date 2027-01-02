@@ -1,15 +1,36 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseCnbYear, type CnbFixing } from '../core/fx.js';
+import { lastFixingDate, parseCnbYear, type CnbFixing } from '../core/fx.js';
 import { CACHE_DIR, ensureDir } from './paths.js';
 
 const CNB_URL = 'https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/rok.txt?rok=';
-const CURRENT_YEAR_TTL_MS = 6 * 3600 * 1000;
+const REFRESH_TTL_MS = 6 * 3600 * 1000;
 
 async function fetchText(url: string): Promise<string> {
   const res = await fetch(url, { headers: { 'User-Agent': 'myfin/1.0' } });
   if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
   return await res.text();
+}
+
+/** Date of the last fixing of `year` in the file; rows without any rate do not count ('' = none) */
+function lastDateOf(text: string, year: number): string {
+  let last = '';
+  for (const f of parseCnbYear(text)) if (f.date.startsWith(`${year}-`) && f.date > last && Object.keys(f.rates).length) last = f.date;
+  return last;
+}
+
+const isComplete = (text: string, year: number) => lastDateOf(text, year) >= lastFixingDate(year);
+
+/**
+ * A finished year is final only when the cached file contains its last fixing: a file saved during December
+ * must be downloaded again after the year ends. Incomplete files are refreshed after the TTL.
+ */
+function isFresh(text: string, savedAt: Date, year: number): boolean {
+  const now = new Date();
+  const finished = year < now.getFullYear();
+  if (finished && isComplete(text, year)) return true;
+  if (finished && savedAt.getFullYear() <= year) return false;
+  return now.getTime() - savedAt.getTime() < REFRESH_TTL_MS;
 }
 
 /** Loads CNB daily fixings for the given years (cached in data/cache/cnb). */
@@ -21,22 +42,23 @@ export async function loadCnbFixings(fromYear: number, toYear: number, log: (m: 
   // include the previous year so early-January dates have a preceding fixing
   for (let y = fromYear - 1; y <= toYear; y++) {
     const file = join(dir, `${y}.txt`);
-    let text: string | null = null;
-    const fresh = existsSync(file) && (y < nowYear ? true : Date.now() - statSync(file).mtimeMs < CURRENT_YEAR_TTL_MS);
-    if (fresh) text = readFileSync(file, 'utf-8');
-    else {
+    let text = existsSync(file) ? readFileSync(file, 'utf-8') : null;
+    if (text === null || !isFresh(text, statSync(file).mtime, y)) {
       try {
         log(`Stahuji kurzy ČNB ${y}`);
-        text = await fetchText(CNB_URL + y);
-        if (y < nowYear && !/^31\.12\.|^30\.12\.|^29\.12\.|^28\.12\./m.test(text)) {
-          // incomplete past year (should not happen) – do not cache permanently
-          writeFileSync(file + '.partial', text);
-        } else writeFileSync(file, text);
+        const fetched = await fetchText(CNB_URL + y);
+        // an error page, another year's rates or a truncated answer must not replace better cached rates
+        // (for the current year without fixings yet, CNB returns the previous year)
+        const last = lastDateOf(fetched, y) || (y >= nowYear ? lastDateOf(fetched, y - 1) : '');
+        if (!last) throw new Error('odpověď neobsahuje kurzy');
+        if (text && last < lastDateOf(text, y)) throw new Error('odpověď je neúplná, ponechány uložené kurzy');
+        writeFileSync(file, fetched);
+        text = fetched;
       } catch (e) {
-        if (existsSync(file)) text = readFileSync(file, 'utf-8');
         errors.push(`Kurzy ČNB ${y}: ${(e as Error).message}`);
       }
     }
+    if (text && y < nowYear && !isComplete(text, y)) errors.push(`Kurzy ČNB ${y}: chybí kurzy z konce roku, jednotný kurz může být nepřesný.`);
     if (text) fixings.push(...parseCnbYear(text));
   }
   return { fixings, errors };

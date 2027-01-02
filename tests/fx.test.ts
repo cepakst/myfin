@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { FxRates, parseCnbYear } from '../src/core/fx.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FxRates, lastFixingDate, parseCnbYear } from '../src/core/fx.js';
 
 function cnbText(year: number, rate: (month: number, day: number) => number): string {
   const lines = ['Datum|1 USD|100 JPY'];
@@ -9,6 +9,8 @@ function cnbText(year: number, rate: (month: number, day: number) => number): st
       lines.push(`${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${year}|${r.toFixed(3).replace('.', ',')}|${(r * 10).toFixed(3).replace('.', ',')}`);
     }
   }
+  const dec = rate(12, 31);
+  lines.push(`31.12.${year}|${dec.toFixed(3).replace('.', ',')}|${(dec * 10).toFixed(3).replace('.', ',')}`);
   return lines.join('\n');
 }
 
@@ -56,5 +58,48 @@ describe('FxRates', () => {
   it('switches tax method per year', () => {
     expect(fx.toCzkTax(10, 'USD', '2020-03-15')).toBeCloseTo(265);
     expect(fx.methodFor(2021)).toBe('DAILY');
+  });
+});
+
+describe('lastFixingDate', () => {
+  it('is the last working day of the year', () => {
+    expect(lastFixingDate(2026)).toBe('2026-12-31'); // Thursday
+    expect(lastFixingDate(2022)).toBe('2022-12-30'); // 31 December is a Saturday
+    expect(lastFixingDate(2023)).toBe('2023-12-29'); // 31 December is a Sunday
+  });
+});
+
+describe('computed unified rate of a finished year', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2027, 0, 5, 12));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** One fixing at the end of January to November and the given December one */
+  const yearEndingOn = (year: number, decemberDay: number) => {
+    const rows = Array.from({ length: 11 }, (_, i) => `15.${String(i + 1).padStart(2, '0')}.${year}|20,000`);
+    return parseCnbYear(['Datum|1 USD', ...rows, `${decemberDay}.12.${year}|20,000`].join('\n'));
+  };
+  const provisional = (year: number, decemberDay: number) => new FxRates(yearEndingOn(year, decemberDay), undefined, {}).unified('USD', year).provisional;
+
+  it('is provisional until the last fixing of the year is known', () => {
+    expect(provisional(2026, 23)).toBe(true);
+    expect(provisional(2026, 31)).toBe(false);
+  });
+
+  it('is final with the Friday fixing when the year ends on a weekend', () => {
+    expect(provisional(2022, 30)).toBe(false);
+    expect(provisional(2022, 29)).toBe(true);
+  });
+
+  it('never marks official and override rates provisional', () => {
+    const fixings = yearEndingOn(2026, 23);
+    const official = new FxRates(fixings, undefined, { 2026: { USD: 23 } });
+    expect(official.unified('USD', 2026)).toMatchObject({ provisional: false, source: 'official' });
+    const override = new FxRates(fixings, { methodByYear: {}, unifiedOverrides: { 2026: { USD: 22 } } }, {});
+    expect(override.unified('USD', 2026)).toMatchObject({ provisional: false, source: 'override' });
   });
 });
