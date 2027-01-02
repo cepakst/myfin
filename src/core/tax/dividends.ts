@@ -92,7 +92,7 @@ export function buildDividendPayments(
     if (Math.abs(g.gross) < 1e-9 && Math.abs(g.withheld) < 1e-9) continue;
     const country = issuerCountry(ledger, g.instrumentId, opts.countryOverrides);
     const finalTaxed = country === 'CZ';
-    const rate = finalTaxed ? CZ_DIVIDEND_RATE : treatyRate(country, opts.treatyOverrides);
+    const rate = finalTaxed ? CZ_DIVIDEND_RATE : treatyRate(country, Number(g.date.slice(0, 4)), opts.treatyOverrides);
     const grossCzk = taxConv(g.gross, g.currency, g.date);
     const withheldCzk = taxConv(g.withheld, g.currency, g.date);
     const czTaxCzk = finalTaxed ? 0 : Math.max(0, grossCzk * CZ_DIVIDEND_RATE);
